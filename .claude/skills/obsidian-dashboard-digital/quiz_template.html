@@ -259,14 +259,93 @@ function summary(){
 }
 
 /* ---------- list ---------- */
+/* ---------- mock exams (spec "mock": {count, minutes, max}) ----------
+   Timed, mixed papers drawn only from course-keyed post-test questions (never ones marked
+   "model"), interleaved across items like the real exam. Fixed by a seed, so mock 1 is the
+   same paper every time and no two mocks share a question. Saved to "mocks"; they don't
+   change an item's mastery. */
+const MOCK = DATA.course.mock || null;
+function rng(seed){ let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function shuffle(xs, r){ xs = xs.slice(); for (let k = xs.length - 1; k > 0; k--) { const j = Math.floor(r() * (k + 1)); [xs[k], xs[j]] = [xs[j], xs[k]]; } return xs; }
+const MOCKS = (() => {
+  if (!MOCK) return [];
+  const r = rng([...DATA.course.prefix].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261));
+  const fill = MOCK.fill || 0;   // top up items with few keyed questions from their own pre-test
+  const pools = N.map(i => { let p = shuffle((BY[i.id].post_banks || []).flatMap(b => b.questions.filter(q => !q.model).map(q => ({ ...q, item: i.id }))), r);
+    if (p.length < fill) p = p.concat(shuffle(i.questions.map(q => ({ ...q, item: i.id, pre: true })), r).slice(0, fill - p.length));
+    return p; }).filter(p => p.length);
+  const order = [];
+  for (let round = 0; pools.some(p => p.length); round++) shuffle(pools.filter(p => p.length), r).forEach(p => order.push(p.shift()));
+  const out = [];
+  for (let k = 0; k + MOCK.count <= order.length && out.length < (MOCK.max || 3); k += MOCK.count) out.push(shuffle(order.slice(k, k + MOCK.count), r));
+  return out;
+})();
+let mocks = [];   // saved mock results
+const group = id => (String(BY[id].lec || "").match(/MT\d|L\d+/) || ["Other"])[0];
+function mockBest(k){ const xs = mocks.filter(m => m.mock === k); return xs.length ? Math.max(...xs.map(m => m.correct)) + "/" + MOCK.count : ""; }
+function openMock(k){
+  view = { mock: k, questions: MOCKS[k - 1], phase: "answer", kind: "mock", setKey: "mock-" + k, item: "__mock" };
+  if (!store.get("mockstart:" + k, null)) store.set("mockstart:" + k, Date.now());
+  view.started = store.get("mockstart:" + k, Date.now());
+  renderList(); renderDetail();
+}
+let mockTimer = null;
+function renderMock(){
+  const el = document.getElementById("detail"), v = view, d = getDraft(), res = v.phase === "result" ? v.result : null;
+  const qs = v.questions.map((q, k) => {
+    const opts = q.type === "tf" ? ["True", "False"] : q.options, vals = q.type === "tf" ? ["True", "False"] : opts.map((_, j) => LETTERS[j]);
+    const chosen = res ? res.answers[k] : d.c[k];
+    const o = opts.map((t, j) => { const val = vals[j]; let cls = "";
+      if (res) cls = val === q.answer ? "right" : val === chosen ? "wrong" : "";
+      return `<label class="opt ${cls}"><input type="radio" name="q${k}" value="${esc(val)}" ${chosen === val ? "checked" : ""} ${res ? "disabled" : ""}><span class="txt">${q.type === "tf" ? "" : "<b>" + val + ".</b> "}${esc(t)}</span></label>`; }).join("");
+    const why = res && chosen !== q.answer ? `<div class="verdict"><div class="ref"><b>${esc(q.answer)}</b>: ${esc(q.why)} · reread ${esc(BY[q.item].title)}</div></div>` : "";
+    return `<div class="q"><span class="n">Question ${k + 1}</span><p class="stem" id="stem${k}">${esc(q.stem)}</p><div class="opts" role="radiogroup" aria-labelledby="stem${k}">${o}</div>${why}</div>`;
+  }).join("");
+  const groups = res ? Object.entries(res.byGroup).map(([g, x]) => `<span>${esc(g)} ${x[0]}/${x[1]}</span>`).join("") : "";
+  el.innerHTML = `<div class="dhead"><div><div class="eyebrow">Mock exam · ${v.questions.length} questions · ${MOCK.minutes} minutes · course-keyed questions, mixed</div><h2 style="margin-top:6px">Mock exam ${v.mock}</h2></div>
+      <span class="pill" id="mockclock" role="timer"></span></div>
+    <p class="note">Exam conditions: no notes, no pages, one sitting. Answers only. Questions come from the course's keyed practice sets; items with few keyed questions are topped up from their own pre-test. This doesn't change any item's status.</p>
+    ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">${res.correct}/${res.total} · ${pct(res.correct / res.total)}</div><div class="meta">${groups}<span>${res.minutes} minutes used</span></div><p class="note">${res.saved ? "Saved." : db ? "Not saved." : "Not saved in this view."} Each wrong answer shows the reason and the item to reread.</p></div>` : ""}
+    <div class="qs">${qs}</div><div class="actions" id="actions">${res ? `<button class="btn" id="retake">Start mock ${v.mock} again</button>` : `<button class="btn primary" id="msubmit">Submit the paper</button><span class="note" id="mnote"></span>`}</div>`;
+  if (!res) {
+    el.querySelectorAll("input[type=radio]").forEach(r => r.addEventListener("change", () => { const dd = getDraft(); dd.c[r.name.slice(1)] = r.value; saveDraft(dd); }));
+    el.querySelector("#msubmit").addEventListener("click", () => submitMock(v));
+  } else el.querySelector("#retake").addEventListener("click", () => { store.del("mockstart:" + v.mock); clearDraft(v); openMock(v.mock); });
+  clearInterval(mockTimer);
+  const clock = () => {
+    const c = document.getElementById("mockclock"); if (!c || view !== v) { clearInterval(mockTimer); return; }
+    if (res) { c.textContent = "Finished"; return; }
+    const left = v.started + MOCK.minutes * 6e4 - Date.now();
+    if (left <= 0) { clearInterval(mockTimer); c.textContent = "Time's up"; submitMock(v); return; }
+    c.textContent = Math.floor(left / 6e4) + ":" + String(Math.floor(left % 6e4 / 1e3)).padStart(2, "0") + " left";
+  };
+  clock(); mockTimer = setInterval(clock, 1000);
+}
+async function submitMock(v){
+  if (v.phase !== "answer") return;
+  const d = getDraft(v);
+  const answers = v.questions.map((_, k) => d.c[k] || null);
+  const right = v.questions.map((q, k) => answers[k] === q.answer);
+  const byGroup = {};
+  v.questions.forEach((q, k) => { const g = group(q.item); byGroup[g] ??= [0, 0]; byGroup[g][1]++; if (right[k]) byGroup[g][0]++; });
+  const now = new Date(), date = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
+  const rec = { mock: v.mock, date, ts: now.getTime(), correct: right.filter(Boolean).length, total: v.questions.length,
+    minutes: Math.round((now.getTime() - v.started) / 6e4), byGroup, answers, missed: [...new Set(v.questions.filter((q, k) => !right[k]).map(q => q.item))], synced: false };
+  v.phase = "result"; v.result = { ...rec, saved: false };
+  if (db) { try { await db.collection("mocks").doc("mock" + v.mock + "--" + rec.ts).set(rec); v.result.saved = true; } catch (e) {} }
+  store.del("mockstart:" + v.mock); clearDraft(v);
+  if (view === v) renderDetail();
+  renderList();
+}
 function renderList(){
   const el = document.getElementById("list");
-  el.innerHTML = DATA.course.cols.map((t, ci) => `<h4>${esc(t)}</h4>` + N.filter(i => i.col === ci).map(i => {
+  el.innerHTML = (MOCKS.length ? `<h4>Mock exams</h4>` + MOCKS.map((_, k) => `<button class="item" data-mock="${k + 1}" ${view && view.mock === k + 1 ? 'aria-current="true"' : ""}><span class="nm">Mock exam ${k + 1}<span class="sr">, ${MOCK.count} questions, ${MOCK.minutes} minutes</span></span><span class="sc">${mockBest(k + 1)}</span></button>`).join("") : "") + DATA.course.cols.map((t, ci) => `<h4>${esc(t)}</h4>` + N.filter(i => i.col === ci).map(i => {
     const s = statusOf(i.id);
     const nv = NOTES && notes[i.id] ? (notes[i.id].critique ? notes[i.id].critique.verdict : "written") : "";
     return `<button class="item s-${s}" data-id="${i.id}" ${i.id === current ? 'aria-current="true"' : ""}>${meter(s)}<span class="nm">${esc(i.title)}<span class="sr">, ${s}${nv ? ", notes " + esc(nv) : ""}</span></span>${NOTES ? `<span class="nd v-${esc(String(nv).replace(" ", "-"))}" aria-hidden="true" title="${nv ? "Notes: " + esc(nv) : "No notes yet"}"></span>` : ""}<span class="sc">${lastScore(i.id)}</span></button>`;
   }).join("")).join("");
-  el.querySelectorAll(".item").forEach(b => b.addEventListener("click", () => openItem(b.dataset.id)));
+  el.querySelectorAll(".item[data-id]").forEach(b => b.addEventListener("click", () => openItem(b.dataset.id)));
+  el.querySelectorAll(".item[data-mock]").forEach(b => b.addEventListener("click", () => openMock(+b.dataset.mock)));
 }
 // Fixed post-test sets ("post_bank"/"post_banks" in the spec), each with its own setKey.
 const banks = id => (BY[id] && BY[id].post_banks) || [];
@@ -292,10 +371,11 @@ function setName(a){
 function draftKey(v = view){ return "draft:" + v.item + ":" + v.setKey; }
 // Drafts live in memory and are mirrored to browser storage when it works; storage can be blocked in the frame.
 const drafts = {};
-function getDraft(){ const k = draftKey(); return drafts[k] ??= store.get(k, { c: {}, r: {} }); }
+function getDraft(v = view){ const k = draftKey(v); return drafts[k] ??= store.get(k, { c: {}, r: {} }); }
 function saveDraft(d){ store.set(draftKey(), d); }
 function clearDraft(v = view){ const k = draftKey(v); delete drafts[k]; store.del(k); }
 function renderDetail(){
+  if (view.mock) return renderMock();
   const i = BY[view.item], s = statusOf(i.id), el = document.getElementById("detail"), vb = bankOf(view);
   const draft = getDraft();
   const res = view.phase === "result" ? view.result : null;
@@ -571,6 +651,7 @@ renderList(); renderDetail(); summary();
     const typing = document.activeElement && document.activeElement.tagName === "TEXTAREA";
     if (view.phase === "result" || (view.phase === "answer" && !typing)) renderDetail();
   }, () => { document.getElementById("nodb").hidden = false; });
+  if (MOCKS.length) db.collection("mocks").onSnapshot(snap => { mocks = snap.docs.filter(x => x.exists).map(x => x.data()); renderList(); }, () => {});
   if (NOTES) db.collection("notes").onSnapshot(snap => {
     notes = Object.fromEntries(snap.docs.filter(x => x.exists).map(x => [x.data().item, x.data()]));
     renderList();

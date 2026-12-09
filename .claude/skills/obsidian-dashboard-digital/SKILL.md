@@ -69,6 +69,17 @@ model explanation or gives anything to copy. The list shows a dot per item for
 the latest verdict. Use it when the user wants to understand concepts before
 being tested; schedules then say "grok" (notes, check, pre-test) per item.
 
+**Mock exams** (spec `course.mock: {count, minutes, max, fill}`). Timed papers
+at the top of the quiz list, in exam conditions: `count` questions mixed across
+every item, answers only, a countdown of `minutes` that submits at zero. They
+draw only on course-keyed post-test questions; mark any question the model
+wrote (a key it supplied, textbook questions) `"model": true` in the spec to
+keep it out. An item with fewer than `fill` keyed questions is topped up from
+its own pre-test, so thin units still appear. A fixed seed makes each paper
+the same every time, and no two papers share a question; at most `max` papers.
+Results go to the `mocks` collection (score, per-unit breakdown, items missed)
+and never change an item's mastery. Schedule them late, after first passes.
+
 ## Building a new one
 
 1. **Prepare the wiki** exactly as in steps 1–2 of `obsidian-dashboard-paper`:
@@ -171,6 +182,11 @@ being tested; schedules then say "grok" (notes, check, pre-test) per item.
    callout. Never edit, correct or summarise their text. Mark each synced
    document `{synced: true}`. List `P-notes` on the course hub and the index
    the first time.
+   If the spec has `mock`, also `query` `mocks` with `synced == false` and add
+   a line per paper to the `P-mastery` attempt log (`| date | Mock exam N |
+   mock | – | NN% | 41/50; MT1 20/23, MT2 9/12, MT3 12/15; missed: items |`),
+   then mark each `{synced: true}`. Point the next study block at the items
+   missed.
 5. Log the sync in `wiki/log.md` and report scores, anything weak, and any
    reasoning scored under 3 that is worth rereading.
 6. **Commit** (if Auto-commit is on): the tracker, the item pages whose
