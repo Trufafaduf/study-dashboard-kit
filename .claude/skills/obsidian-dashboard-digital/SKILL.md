@@ -17,10 +17,22 @@ here unless a spec sets `"lock_answers"` or `"submitter"` to true.
 reasons, and any writing practice the schedule sets (essay outlines, short
 answers, timed essays). Put that practice in separate Obsidian pages, one per
 prompt (e.g. `<course>-essay-N-practice`), created once as ordinary wiki pages
-so rebuilds never overwrite what the user has typed. Each page has the prompt
-at the top, space to type from memory, and the page to check against in a
-folded callout. Never tell the user to write on paper or by hand. The exam's
-own format (a blue book, say) is the only place paper appears.
+so rebuilds never overwrite what the user has typed. Never tell the user to
+write on paper or by hand. The exam's own format (a blue book, say) is the
+only place paper appears.
+
+**The user's writing is their own.** A practice page holds the prompt and
+empty sections, one for each phase the schedule sets (an outline, a timed
+essay, a from-memory retype). It also has a `## Critique` section that the
+model fills only after the user asks. It gives no scaffolding: no thesis or
+point slots, no paragraph plan, no list of sources to use, no
+"check against" callout and no model answer. The model never drafts,
+outlines or rewrites the user's text, even if asked partway through. When
+asked for a critique, it checks accuracy against the wiki and its sources,
+names gaps, errors and weak links, asks questions, and points to the page to
+reread. It writes no replacement text. Quiz questions and their graded reasons
+are fine: those test recall, while the practice pages are the user's own
+thinking.
 
 Arguments: the course and exam, e.g. `/obsidian-dashboard-digital bio101 midterm 2`,
 or `sync bio101` to pull new attempts into the wiki.
@@ -146,6 +158,12 @@ or `sync bio101` to pull new attempts into the wiki.
    message. Push only as the brain's own version-control rules allow.
 
 ## Pitfalls
+
+- Edit specs and their generators only with UTF-8-aware tools. Windows
+  PowerShell 5.1's `Get-Content -Raw` followed by `Set-Content -Encoding utf8`
+  reads a BOM-less UTF-8 file as ANSI and writes it back double-encoded, so
+  `–` becomes `â€“`. That garbles every page the next build writes. After a
+  build, search the output for `â€` and `Ã`.
 
 - Never gate Submit on every question being filled. And never read the
   submit state from `localStorage` alone: the artifact frame can block storage,
