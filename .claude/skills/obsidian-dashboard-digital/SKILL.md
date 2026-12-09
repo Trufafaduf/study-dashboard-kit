@@ -51,6 +51,23 @@ or `sync bio101` to pull new attempts into the wiki.
    run `/ingest` if `raw/` has anything queued; settle exam date, scope by
    lecture (uncertain material in its own "scope unconfirmed" column) and
    format; pick one item per concept page and draw `needs` edges.
+   **Fetch missing sources yourself.** Check scope against the wiki lecture by
+   lecture: slides, assigned readings, review decks, practice questions with
+   keys, section handouts, and announcements about the exam's format. If
+   anything is missing and nothing for it waits in `raw/`, don't stop to ask
+   for it. Open the course site (Canvas or similar) with a browser tool such as
+   Claude in Chrome, in the user's signed-in session, and work through the
+   week or module pages, the files and review folders, and the announcements.
+   Download what is missing into `raw/<course>-<exam>-<date>/` and ingest it
+   before writing any questions. Only read the site: never submit, post or
+   change a setting there. If it needs a sign-in, ask the user to sign in, then
+   carry on. Report what you fetched and what the site doesn't have.
+   An assigned textbook chapter missing from the wiki is a gap too: look for
+   the book on disk (Downloads, say), convert just that chapter and ingest it.
+   Only what neither the site nor the disk holds goes in the "scope not
+   covered" column.
+   A practice set with no answer key still counts: answer it from the wiki
+   pages, label the key as model-written, and use it as a post-test bank.
 2. **Write the questions** from the wiki pages, never from memory: 3–5 per item,
    `mc` (4 options, answer letter) or `tf`, each with a one-sentence reason drawn
    from the page. Avoid anything a page's Contradictions section marks as
@@ -95,7 +112,7 @@ or `sync bio101` to pull new attempts into the wiki.
 8. **Commit** (if Auto-commit is on, per Version control in `CLAUDE.md`): the
    spec, the generated wiki pages, edited item and hub pages, index and log, by
    path, with the log heading as the message. Rebuilds commit the same way.
-   Never push.
+   Push only as the brain's own version-control rules allow.
 
 ## Syncing attempts into the wiki ("sync <course>")
 
@@ -126,7 +143,7 @@ or `sync bio101` to pull new attempts into the wiki.
    reasoning scored under 3 that is worth rereading.
 6. **Commit** (if Auto-commit is on): the tracker, the item pages whose
    properties changed, and `log.md`, by path, with the log heading as the
-   message. Never push.
+   message. Push only as the brain's own version-control rules allow.
 
 ## Pitfalls
 
