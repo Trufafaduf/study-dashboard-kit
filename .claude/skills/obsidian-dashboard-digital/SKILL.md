@@ -57,6 +57,18 @@ or `sync bio101` to pull new attempts into the wiki.
 | **Quiz artifact** (claude.ai, `db` + `sample`) | Items grouped by lecture with live status; per question an answer choice and a reasoning box (drafts kept in memory and mirrored to browser storage when the frame allows it). Submit is always enabled: blanks are allowed so the user skips rather than guesses. A blank answer is marked N, and a blank reason scores 1 without being sent to Claude. On submit, grading runs in two parts: the letter is marked Y/N, and `sample` has Claude score each reason 1–5 against the reference reason (5 Exact, 4 Close, 3 Pass, 2 Partial, 1 Missing) with a sentence of feedback. An attempt's `score` is min(answers right, reasons at 3+) / total, and it passes at 80% (the spec's `pass`). It is also a pass, marked **solid**, when 90% or more of its answers are right (the spec's `solid`), however the reasons scored; the result lists the reasons under 3 to shore up. Saved attempts carry `solid` and `passed`. If Claude is unavailable the page falls back to a 1–5 self-score. "Post-test: new questions" has Claude write three fresh questions from the item's own wiki page text. Every attempt is saved to the `attempts` collection. |
 | **Obsidian** (built by `build_dashboard.py`) | Item properties, `P-pretest-bank` (the same questions with folded answers, an offline backup), `P-mastery` (loop, rules, attempt log, review checklist, schedule), `P-dashboard` (countdown, do-next, map, status, to-review progress and checklist, schedule, and a link to the quiz). |
 
+**Notes for understanding** (spec `course.notes: true`). Each item's pre-test
+view opens with "Step 1 · Your notes": the user reads the item's wiki page,
+closes it, and types their own explanation (what happens, why, and how it links
+to the items in `needs`). It autosaves to the `notes` collection, one document
+per item (`item`, `text`, `ts`, `critique`, `synced`). "Check my understanding"
+sends the notes and the page text to Claude, which only critiques: a verdict
+(grokked, partly, not yet), errors quoted from the notes with the heading to
+reread, and gaps asked as questions. It never states the right fact, writes a
+model explanation or gives anything to copy. The list shows a dot per item for
+the latest verdict. Use it when the user wants to understand concepts before
+being tested; schedules then say "grok" (notes, check, pre-test) per item.
+
 ## Building a new one
 
 1. **Prepare the wiki** exactly as in steps 1–2 of `obsidian-dashboard-paper`:
@@ -151,6 +163,14 @@ or `sync bio101` to pull new attempts into the wiki.
    recompute every item from all its attempts, not only the new ones.
 4. Mark each synced document with `update` `{synced: true}` (pin `if_version`),
    in one `batch`.
+   If the spec has `notes: true`, also `query` the `notes` collection with
+   `synced == false`. Rewrite `P-notes` (one page per course, created by the
+   first sync: frontmatter, a link to `P-dashboard`, then one `## <item title>`
+   section per item in spec order). Each section holds the user's text exactly
+   as written, then the latest check in a folded `> [!note]- Check (date)`
+   callout. Never edit, correct or summarise their text. Mark each synced
+   document `{synced: true}`. List `P-notes` on the course hub and the index
+   the first time.
 5. Log the sync in `wiki/log.md` and report scores, anything weak, and any
    reasoning scored under 3 that is worth rereading.
 6. **Commit** (if Auto-commit is on): the tracker, the item pages whose

@@ -135,6 +135,12 @@ th{font:600 12px/1.2 var(--sans);letter-spacing:.06em;text-transform:uppercase;c
 .marks{font-family:var(--mono);letter-spacing:.12em}
 .marks .y{color:var(--st-mastered)} .marks .x{color:var(--st-weak);text-decoration:underline}
 .sel{font:inherit;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);max-width:100%}
+.notes{margin-top:22px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.notes textarea{min-height:180px}
+.notes .crit{margin-top:12px;display:grid;gap:6px;font-size:15px}
+.notes .crit ul{margin:0;padding-left:20px}
+.nd{width:8px;height:8px;border-radius:50%;flex:none;background:var(--line-strong)}
+.nd.v-grokked{background:#2f8f5b}.nd.v-partly{background:#c58a1a}.nd.v-not-yet{background:#c0392b}
 .sec{margin-top:28px}
 .sec > .eyebrow{display:block;margin-bottom:8px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.spin{border-top-color:var(--line-strong)}}
@@ -186,6 +192,13 @@ const LETTERS = ["A","B","C","D","E"];
 let db = null, sample = null, attempts = [], current = store.get("current", N[0].id);
 if (!BY[current]) current = N[0].id;
 let view = null;   // {item, setKey, kind, questions, phase: "answer"|"grading"|"result", result}
+/* Notes (spec "notes": true): the user's own explanation of each item, written before the
+   pre-test and saved to the "notes" collection, one document per item. Claude only critiques
+   it (errors, gaps as questions, headings to reread); it never writes the explanation. */
+const NOTES = !!DATA.course.notes;
+let notes = {};                       // item id -> saved doc {item, text, ts, critique, synced}
+const noteDrafts = {};                // item id -> unsaved text, so a re-render never loses typing
+let noteTimer = null;
 
 /* ---------- rubric ---------- */
 const RUBRIC = [
@@ -250,7 +263,8 @@ function renderList(){
   const el = document.getElementById("list");
   el.innerHTML = DATA.course.cols.map((t, ci) => `<h4>${esc(t)}</h4>` + N.filter(i => i.col === ci).map(i => {
     const s = statusOf(i.id);
-    return `<button class="item s-${s}" data-id="${i.id}" ${i.id === current ? 'aria-current="true"' : ""}>${meter(s)}<span class="nm">${esc(i.title)}<span class="sr">, ${s}</span></span><span class="sc">${lastScore(i.id)}</span></button>`;
+    const nv = NOTES && notes[i.id] ? (notes[i.id].critique ? notes[i.id].critique.verdict : "written") : "";
+    return `<button class="item s-${s}" data-id="${i.id}" ${i.id === current ? 'aria-current="true"' : ""}>${meter(s)}<span class="nm">${esc(i.title)}<span class="sr">, ${s}${nv ? ", notes " + esc(nv) : ""}</span></span>${NOTES ? `<span class="nd v-${esc(String(nv).replace(" ", "-"))}" aria-hidden="true" title="${nv ? "Notes: " + esc(nv) : "No notes yet"}"></span>` : ""}<span class="sc">${lastScore(i.id)}</span></button>`;
   }).join("")).join("");
   el.querySelectorAll(".item").forEach(b => b.addEventListener("click", () => openItem(b.dataset.id)));
 }
@@ -317,14 +331,83 @@ function renderDetail(){
     ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">Answers ${res.mcqCorrect}/${res.total} · Reasoning ${res.reasonPassed}/${res.total} at 3+</div>
       <p class="note" style="margin:6px 0 0">Average reasoning ${res.reasonAvg.toFixed(1)}/5. ${res.score >= PASS && !shortReasons(res) ? "Pass on both parts." : isSolid(res) ? "Solid: " + pct(res.mcqCorrect / res.total) + " of answers right, so this counts as a pass." + (shortReasons(res) ? " Reasoning to shore up: " + shortReasons(res) + ". Reread those reference reasons below." : "") : res.score >= PASS ? "Pass on both parts. Reasoning to shore up: " + shortReasons(res) + "." : "Not a pass yet: " + [res.mcqCorrect / res.total < PASS ? "answers under " + pct(PASS) : "", res.reasonPassed / res.total < PASS ? "under " + pct(PASS) + " of reasons at 3+" : ""].filter(Boolean).join(" and ") + ". Reread the reference reasons below, then try new questions."} ${res.gradedBy === "self" ? "Reasons were self-checked." : ""} ${res.saved ? "Saved." : db ? "Not saved: " + esc(res.saveError || "") : "Not saved in this view."}</p></div>
       <div class="logic"><span class="eyebrow" style="display:block;margin-bottom:6px">The logic in one line</span>${esc(i.logic)}</div>` : ""}
+    ${NOTES && view.kind === "pretest" && !res ? notesHtml(i) : ""}
     <div class="qs">${qs}</div>
     <div class="actions" id="actions"></div>
     <div class="sec"><span class="eyebrow">Your attempts</span>${hist.length ? `<div class="tblwrap"><table><thead><tr><th>Date</th><th>Set</th><th>Answers</th><th>Reasoning 1–5</th><th>Score</th><th>In wiki</th></tr></thead><tbody>${hist.map(a => `<tr><td class="mono">${esc(a.date)}</td><td>${esc(setName(a))}</td><td class="marks">${[...a.marks].map(c => c === "Y" ? '<span class="y">Y</span>' : '<span class="x">N</span>').join("")}</td><td class="marks">${Array.isArray(a.reasonScores) ? a.reasonScores.map(x => `<span class="${x >= REASON_PASS ? "y" : "x"}">${x}</span>`).join("") : "–"}</td><td class="mono">${pct(a.score)}${isSolid(a) && a.score < PASS ? " · solid" : ""}</td><td>${a.synced ? "yes" : "not yet"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note">No attempts yet.</p>`}</div>`;
   if (!res && view.phase === "answer") {
     el.querySelectorAll("input[type=radio]").forEach(r => r.addEventListener("change", () => { const d = getDraft(); d.c[r.name.slice(1)] = r.value; saveDraft(d); updateSubmit(); }));
-    el.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => { const d = getDraft(); d.r[t.dataset.k] = t.value; saveDraft(d); updateSubmit(); }));
+    el.querySelectorAll("textarea[data-k]").forEach(t => t.addEventListener("input", () => { const d = getDraft(); d.r[t.dataset.k] = t.value; saveDraft(d); updateSubmit(); }));
   }
+  if (NOTES) bindNotes(i);
   renderActions();
+}
+
+/* ---------- notes ---------- */
+function noteText(id){ return noteDrafts[id] ?? (notes[id] && notes[id].text) ?? store.get("note:" + id, ""); }
+function notesHtml(i){
+  const n = notes[i.id], c = n && n.critique, needs = (i.needs || []).filter(x => BY[x]).map(x => BY[x].title);
+  const list = xs => xs && xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  const crit = c ? `<div class="crit" role="status"><div><b>Check, ${esc(c.date || "")}:</b> ${esc(c.verdict === "grokked" ? "you have it" : c.verdict === "partly" ? "partly there" : "not yet")}${c.stale ? " (written before your latest edits)" : ""}</div>
+      ${c.errors && c.errors.length ? `<div><b>Wrong or muddled</b>${list(c.errors)}</div>` : ""}
+      ${c.gaps && c.gaps.length ? `<div><b>Questions your notes don't answer yet</b>${list(c.gaps)}</div>` : ""}
+      ${c.reread && c.reread.length ? `<div><b>Reread on the page</b>${list(c.reread)}</div>` : ""}</div>` : "";
+  return `<div class="notes"><span class="eyebrow">Step 1 · Your notes</span>
+    <p class="note" style="margin:6px 0 10px">Read the wiki page, close it, then explain this in your own words: what happens, why it happens${needs.length ? ", and how it links to " + esc(needs.join(", ")) : ""}. Check it, fix what the check finds, then take the pre-test below.</p>
+    <label class="rl" for="notesbox">Your explanation</label>
+    <textarea id="notesbox" placeholder="In your own words.">${esc(noteText(i.id))}</textarea>
+    <div class="actions" style="margin-top:10px"><button class="btn" id="checknotes">Check my understanding</button><span class="note" id="notesnote">${n ? (n.synced ? "Saved and in your wiki." : "Saved.") : db ? "" : "Notes save only where the page database works."}</span></div>
+    ${crit}</div>`;
+}
+function bindNotes(i){
+  const box = document.getElementById("notesbox"), btn = document.getElementById("checknotes");
+  if (!box) return;
+  box.addEventListener("input", () => {
+    noteDrafts[i.id] = box.value; store.set("note:" + i.id, box.value);
+    document.getElementById("notesnote").textContent = "Saving…";
+    clearTimeout(noteTimer); noteTimer = setTimeout(() => saveNote(i.id), 1200);
+  });
+  box.addEventListener("blur", () => { clearTimeout(noteTimer); saveNote(i.id); });
+  btn.addEventListener("click", () => checkNotes(i));
+}
+async function saveNote(id, critique){
+  const text = noteText(id), old = notes[id] || {};
+  if (!db) return;
+  if (critique === undefined && old.text === text) { const el = document.getElementById("notesnote"); if (el) el.textContent = "Saved."; return; }
+  const c = critique !== undefined ? critique : (old.critique ? { ...old.critique, stale: true } : null);
+  const doc = { item: id, text, ts: Date.now(), critique: c, synced: false };
+  try { await db.collection("notes").doc(id).set(doc); notes[id] = doc; delete noteDrafts[id]; const el = document.getElementById("notesnote"); if (el && view.item === id) el.textContent = "Saved."; }
+  catch (e) { const el = document.getElementById("notesnote"); if (el) el.textContent = "Not saved; it is kept in this browser for now."; }
+}
+async function checkNotes(i){
+  const note = document.getElementById("notesnote"), btn = document.getElementById("checknotes");
+  const text = noteText(i.id).trim();
+  if (text.length < 40) { note.textContent = "Write a few sentences first."; return; }
+  if (!sample) { note.textContent = "The check needs Claude, which isn't available in this view. Compare your notes with the page yourself."; return; }
+  btn.disabled = true; note.innerHTML = `<span class="working"><span class="spin" aria-hidden="true"></span>Claude is reading your notes against the page…</span>`;
+  const prompt = `A student studying ${DATA.course.subject} wrote, from memory, their own explanation of "${i.title}". Check it against the source text below.
+Rules: you critique, you do not teach. Never write a corrected explanation, a model answer, a summary, an outline or a sentence the student could copy. Do not state the right fact for an error: say what in their text is wrong or muddled, quoting a few of their words, and name the heading to reread. Ask about what is missing as questions they must answer themselves ("What makes X happen?"), not as statements. Focus on mechanism and cause (whether they understand why), not on recalling minor figures.
+verdict: "grokked" if the core mechanism is right and complete enough to answer exam questions, "partly" if the core is there with errors or gaps, "not yet" otherwise.
+Reply with only JSON: {"verdict":"grokked|partly|not yet","errors":["..."],"gaps":["question?"],"reread":["heading"]}. At most 4 items per list; empty lists are fine.
+
+Student's notes:
+${JSON.stringify(text)}
+
+Source text:
+${i.page}`;
+  try {
+    const out = await sample.json(prompt, { cache: false });
+    if (!out || !["grokked", "partly", "not yet"].includes(out.verdict)) throw { code: "invalid_json" };
+    const arr = x => (Array.isArray(x) ? x : []).filter(s => typeof s === "string").slice(0, 4);
+    const now = new Date(), date = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
+    await saveNote(i.id, { verdict: out.verdict, errors: arr(out.errors), gaps: arr(out.gaps), reread: arr(out.reread), date });
+    if (!db) notes[i.id] = { item: i.id, text, critique: { verdict: out.verdict, errors: arr(out.errors), gaps: arr(out.gaps), reread: arr(out.reread), date } };
+    if (view.item === i.id && view.phase === "answer") renderDetail();
+    renderList();
+  } catch (e) {
+    btn.disabled = false;
+    note.textContent = e.code === "rate_limited" ? "Claude is busy or you've hit a usage limit. Try again later." : "The check didn't come back usable. Try again.";
+  }
 }
 function fmt(iso){ return new Date(iso + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }); }
 function answered(){
@@ -488,5 +571,11 @@ renderList(); renderDetail(); summary();
     const typing = document.activeElement && document.activeElement.tagName === "TEXTAREA";
     if (view.phase === "result" || (view.phase === "answer" && !typing)) renderDetail();
   }, () => { document.getElementById("nodb").hidden = false; });
+  if (NOTES) db.collection("notes").onSnapshot(snap => {
+    notes = Object.fromEntries(snap.docs.filter(x => x.exists).map(x => [x.data().item, x.data()]));
+    renderList();
+    const typing = document.activeElement && document.activeElement.tagName === "TEXTAREA";
+    if (view.phase === "answer" && !typing) renderDetail();
+  }, () => {});
 })();
 </script>
