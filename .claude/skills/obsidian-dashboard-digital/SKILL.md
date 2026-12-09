@@ -34,6 +34,17 @@ reread. It writes no replacement text. Quiz questions and their graded reasons
 are fine: those test recall, while the practice pages are the user's own
 thinking.
 
+**The core ideas must be the user's own.** Many courses grade understanding
+first and the student's own perspective second. When most students study
+with generative AI, a model's framing, theses and examples converge, and a
+grader reading dozens of essays will notice. So the model never proposes a
+thesis, a framing, an argument or a choice of examples, even as a "for
+instance". In a critique it flags any idea that reads as generic or
+model-like and asks the user where their own view differs. Source lists, such
+as current news for an exam that asks for it, give facts and citations only.
+They say nothing about which author a fact supports or how to use it. State
+this rule on the dashboard's mastery page and on every practice page.
+
 Arguments: the course and exam, e.g. `/obsidian-dashboard-digital bio101 midterm 2`,
 or `sync bio101` to pull new attempts into the wiki.
 
