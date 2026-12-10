@@ -26,11 +26,20 @@ def page_text(path):
     s = re.sub(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]", lambda m: m.group(2) or m.group(1).replace("-", " "), s)
     return s.strip()[:PAGE_CHARS]
 
+def check_keys(item_id, qs, where):
+    """The page marks a choice right when it equals the key: "A"-"D" for mc, "True"/"False" for tf.
+    A tf keyed as a letter can never match, so every answer to it is marked wrong."""
+    for k, q in enumerate(qs, 1):
+        ok = q["answer"] in ("True", "False") if q["type"] == "tf" else q["answer"] in "ABCD"[:len(q.get("options") or [])]
+        assert ok, f"{item_id} {where} Q{k}: answer {q['answer']!r} is not a valid {q['type']} key"
+
 def main(spec_path):
     S = json.loads(rd(spec_path)); C = S["course"]; W, _ = wiki_dir(C, spec_path)
     items = []
     for i in S["items"]:
         assert i["format"] == "mcq", f"{i['id']}: the digital quiz takes mcq items only"
+        check_keys(i["id"], i["questions"], "pre-test")
+        for b in post_banks(i): check_keys(i["id"], b["questions"], b.get("label", "post-test"))
         items.append(dict(id=i["id"], title=i["title"], col=i["col"], lec=i["lec"], mins=i["mins"], due=i["due"],
                           logic=i["logic"], needs=i.get("needs", []), questions=i["questions"], post_banks=post_banks(i),
                           page=page_text(os.path.join(W, i["id"] + ".md"))))
