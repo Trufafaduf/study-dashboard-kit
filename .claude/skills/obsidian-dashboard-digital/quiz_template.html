@@ -132,6 +132,8 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line)}
 tr:last-child td{border-bottom:0}
 th{font:600 12px/1.2 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--surface-2)}
+.atrow{cursor:pointer} .atrow:hover td,.atrow[aria-current="true"] td{background:var(--surface-2)}
+.linkbtn{background:none;border:0;padding:0;min-height:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .marks{font-family:var(--mono);letter-spacing:.12em}
 .marks .y{color:var(--st-mastered)} .marks .x{color:var(--st-weak);text-decoration:underline}
 .sel{font:inherit;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);max-width:100%}
@@ -359,6 +361,24 @@ function openItem(id, key){
   renderList(); renderDetail();
   if (matchMedia("(max-width: 820px)").matches) document.getElementById("detail").scrollIntoView({ behavior: "auto", block: "start" });
 }
+/* A saved attempt, reopened read-only in the result view. Its questions come from the attempt
+   itself (generated post-tests save them), else from the pre-test or the fixed set it was taken
+   on. If those questions changed after the attempt, only the ones it answered are shown. */
+function openAttempt(a){
+  const pb = a.kind === "posttest" && banks(a.item).find(b => b.key === a.setKey);
+  let qs = Array.isArray(a.questions) && a.questions.length ? a.questions : pb ? pb.questions : a.kind === "pretest" ? BY[a.item].questions : null;
+  const ans = Array.isArray(a.answers) ? a.answers : [];
+  let note = "";
+  if (!qs) { qs = []; note = "This attempt's questions weren't saved, so only its scores are shown."; }
+  else if (qs.length !== ans.length) note = "The questions for this set have changed since this attempt, so some may not line up with the answers saved.";
+  qs = qs.slice(0, ans.length);
+  const answers = ans.map((x, k) => ({ ...x, reasonScore: x.reasonScore ?? (a.reasonScores || [])[k] }));
+  current = a.item; store.set("current", a.item);
+  view = { item: a.item, setKey: a.setKey, kind: a.kind, questions: qs, phase: "result",
+    result: { ...a, answers, saved: true }, review: { note } };
+  renderList(); renderDetail();
+  document.getElementById("detail").scrollIntoView({ behavior: "auto", block: "start" });
+}
 // Each fixed post-test set counts as a different question set from the pre-test and from each other.
 function setName(a){
   if (a.kind === "pretest") return "Pre-test";
@@ -395,7 +415,7 @@ function renderDetail(){
     let verdict = "";
     if (res) {
       const a = res.answers[k];
-      verdict = `<div class="verdict"><div class="chips"><span class="${a.letterOk ? "ok" : "no"}">Answer ${a.letterOk ? "right" : "wrong"}</span><span class="${a.reasonScore >= REASON_PASS ? "ok" : "no"}">Reasoning ${a.reasonScore}/5 · ${esc((RUBRIC.find(r => r[0] === a.reasonScore) || [0, ""])[1])}</span></div>
+      verdict = `<div class="verdict"><div class="chips"><span class="${a.letterOk ? "ok" : "no"}">Answer ${a.letterOk ? "right" : "wrong"}</span>${typeof a.reasonScore === "number" ? `<span class="${a.reasonScore >= REASON_PASS ? "ok" : "no"}">Reasoning ${a.reasonScore}/5 · ${esc((RUBRIC.find(r => r[0] === a.reasonScore) || [0, ""])[1])}</span>` : ""}</div>
         ${a.feedback ? `<div>${esc(a.feedback)}</div>` : ""}<div class="ref"><b>${esc(q.answer)}</b>: ${esc(q.why)}</div></div>`;
     }
     return `<div class="q"><span class="n">${q.type === "tf" ? "True or false" : "Question"} ${k + 1}</span><p class="stem" id="stem${k}">${esc(q.stem)}</p>
@@ -405,21 +425,26 @@ function renderDetail(){
   }).join("");
   const hist = itemAttempts(i.id).slice().reverse();
   el.innerHTML = `
-    <div class="dhead"><div><div class="eyebrow">${esc(i.lec)} · ${view.kind === "pretest" ? "pre-test" : vb ? "post-test · " + esc(vb.label) : "post-test, new questions"}</div><h2 style="margin-top:6px">${esc(i.title)}</h2></div>
+    <div class="dhead"><div><div class="eyebrow">${esc(i.lec)} · ${view.kind === "pretest" ? "pre-test" : vb ? "post-test · " + esc(vb.label) : "post-test, new questions"}${view.review ? " · your attempt of " + esc(view.result.date) : ""}</div><h2 style="margin-top:6px">${esc(i.title)}</h2></div>
       <span class="pill s-${s}">${meter(s)}${s[0].toUpperCase() + s.slice(1)}</span></div>
     <div class="meta"><span>${view.questions.length} questions</span><span>About ${i.mins} minutes</span><span>Pre-test by ${fmt(i.due)}</span>${view.kind === "pretest" ? "" : vb ? (vb.source ? `<span>${esc(vb.source)}</span>` : "") : "<span>Written by Claude from your wiki page</span>"}</div>
     ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">Answers ${res.mcqCorrect}/${res.total} · Reasoning ${res.reasonPassed}/${res.total} at 3+</div>
-      <p class="note" style="margin:6px 0 0">Average reasoning ${res.reasonAvg.toFixed(1)}/5. ${res.score >= PASS && !shortReasons(res) ? "Pass on both parts." : isSolid(res) ? "Solid: " + pct(res.mcqCorrect / res.total) + " of answers right, so this counts as a pass." + (shortReasons(res) ? " Reasoning to shore up: " + shortReasons(res) + ". Reread those reference reasons below." : "") : res.score >= PASS ? "Pass on both parts. Reasoning to shore up: " + shortReasons(res) + "." : "Not a pass yet: " + [res.mcqCorrect / res.total < PASS ? "answers under " + pct(PASS) : "", res.reasonPassed / res.total < PASS ? "under " + pct(PASS) + " of reasons at 3+" : ""].filter(Boolean).join(" and ") + ". Reread the reference reasons below, then try new questions."} ${res.gradedBy === "self" ? "Reasons were self-checked." : ""} ${res.saved ? "Saved." : db ? "Not saved: " + esc(res.saveError || "") : "Not saved in this view."}</p></div>
+      ${view.review && view.review.note ? `<p class="note" style="margin:6px 0 0">${esc(view.review.note)}</p>` : ""}
+      <p class="note" style="margin:6px 0 0">${typeof res.reasonAvg === "number" ? "Average reasoning " + res.reasonAvg.toFixed(1) + "/5. " : ""}${res.score >= PASS && !shortReasons(res) ? "Pass on both parts." : isSolid(res) ? "Solid: " + pct(res.mcqCorrect / res.total) + " of answers right, so this counts as a pass." + (shortReasons(res) ? " Reasoning to shore up: " + shortReasons(res) + ". Reread those reference reasons below." : "") : res.score >= PASS ? "Pass on both parts. Reasoning to shore up: " + shortReasons(res) + "." : "Not a pass yet: " + [res.mcqCorrect / res.total < PASS ? "answers under " + pct(PASS) : "", res.reasonPassed / res.total < PASS ? "under " + pct(PASS) + " of reasons at 3+" : ""].filter(Boolean).join(" and ") + ". Reread the reference reasons below, then try new questions."} ${res.gradedBy === "self" ? "Reasons were self-checked." : ""} ${res.saved ? "Saved." : db ? "Not saved: " + esc(res.saveError || "") : "Not saved in this view."}</p></div>
       <div class="logic"><span class="eyebrow" style="display:block;margin-bottom:6px">The logic in one line</span>${esc(i.logic)}</div>` : ""}
     ${NOTES && view.kind === "pretest" && !res ? notesHtml(i) : ""}
     <div class="qs">${qs}</div>
     <div class="actions" id="actions"></div>
-    <div class="sec"><span class="eyebrow">Your attempts</span>${hist.length ? `<div class="tblwrap"><table><thead><tr><th>Date</th><th>Set</th><th>Answers</th><th>Reasoning 1–5</th><th>Score</th><th>In wiki</th></tr></thead><tbody>${hist.map(a => `<tr><td class="mono">${esc(a.date)}</td><td>${esc(setName(a))}</td><td class="marks">${[...a.marks].map(c => c === "Y" ? '<span class="y">Y</span>' : '<span class="x">N</span>').join("")}</td><td class="marks">${Array.isArray(a.reasonScores) ? a.reasonScores.map(x => `<span class="${x >= REASON_PASS ? "y" : "x"}">${x}</span>`).join("") : "–"}</td><td class="mono">${pct(a.score)}${isSolid(a) && a.score < PASS ? " · solid" : ""}</td><td>${a.synced ? "yes" : "not yet"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note">No attempts yet.</p>`}</div>`;
+    <div class="sec"><span class="eyebrow">Your attempts</span>${hist.length ? `<p class="note" style="margin:6px 0 0">Click an attempt to see its grading: your answers, the reasoning scores and Claude's feedback.</p><div class="tblwrap"><table><thead><tr><th>Date</th><th>Set</th><th>Answers</th><th>Reasoning 1–5</th><th>Score</th><th>In wiki</th></tr></thead><tbody>${hist.map(a => `<tr class="atrow" data-ts="${a.ts}" ${view.review && view.result.ts === a.ts ? 'aria-current="true"' : ""}><td class="mono"><button class="linkbtn" data-ts="${a.ts}" aria-label="Review the attempt of ${esc(a.date)}, ${esc(setName(a))}">${esc(a.date)}</button></td><td>${esc(setName(a))}</td><td class="marks">${[...a.marks].map(c => c === "Y" ? '<span class="y">Y</span>' : '<span class="x">N</span>').join("")}</td><td class="marks">${Array.isArray(a.reasonScores) ? a.reasonScores.map(x => `<span class="${x >= REASON_PASS ? "y" : "x"}">${x}</span>`).join("") : "–"}</td><td class="mono">${pct(a.score)}${isSolid(a) && a.score < PASS ? " · solid" : ""}</td><td>${a.synced ? "yes" : "not yet"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note">No attempts yet.</p>`}</div>`;
   if (!res && view.phase === "answer") {
     el.querySelectorAll("input[type=radio]").forEach(r => r.addEventListener("change", () => { const d = getDraft(); d.c[r.name.slice(1)] = r.value; saveDraft(d); updateSubmit(); }));
     el.querySelectorAll("textarea[data-k]").forEach(t => t.addEventListener("input", () => { const d = getDraft(); d.r[t.dataset.k] = t.value; saveDraft(d); updateSubmit(); }));
   }
   if (NOTES) bindNotes(i);
+  el.querySelectorAll(".atrow").forEach(r => r.addEventListener("click", () => {
+    const a = attempts.find(x => String(x.ts) === r.dataset.ts && x.item === i.id);
+    if (a) openAttempt(a);
+  }));
   renderActions();
 }
 
