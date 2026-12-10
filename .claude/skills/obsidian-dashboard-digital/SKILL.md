@@ -21,6 +21,12 @@ so rebuilds never overwrite what the user has typed. Never tell the user to
 write on paper or by hand. The exam's own format (a blue book, say) is the
 only place paper appears.
 
+**Only in courses the user names.** The two rules below apply only to a
+course the user has explicitly put under them. The brain records this on the
+course's hub (a "Writing rule: on" line). A course without one is off: there,
+practice pages may carry scaffolding, "check against" callouts and model
+answers, and the model may draft and outline when asked.
+
 **The user's writing is their own.** A practice page holds the prompt and
 empty sections, one for each phase the schedule sets (an outline, a timed
 essay, a from-memory retype). It also has a `## Critique` section that the
