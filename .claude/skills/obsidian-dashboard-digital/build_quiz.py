@@ -30,7 +30,7 @@ def check_keys(item_id, qs, where):
     """The page marks a choice right when it equals the key: "A"-"D" for mc, "True"/"False" for tf.
     A tf keyed as a letter can never match, so every answer to it is marked wrong."""
     for k, q in enumerate(qs, 1):
-        ok = q["answer"] in ("True", "False") if q["type"] == "tf" else q["answer"] in "ABCD"[:len(q.get("options") or [])]
+        ok = q["answer"] in ("True", "False") if q["type"] == "tf" else q["answer"] in "ABCDE"[:len(q.get("options") or [])]
         assert ok, f"{item_id} {where} Q{k}: answer {q['answer']!r} is not a valid {q['type']} key"
 
 MAX_LETTER_SHARE = 0.4   # no answer letter may key more than this share of a set's mc questions
@@ -42,7 +42,7 @@ def check_balance(label, qs):
     so rebuilds keep the same letters, and remap any saved attempts' choices once."""
     keys = [q["answer"] for q in qs if q["type"] == "mc"]
     if len(keys) < MIN_MC_FOR_BALANCE: return
-    top = max("ABCD", key=keys.count)
+    top = max("ABCDE", key=keys.count)
     share = keys.count(top) / len(keys)
     assert share <= MAX_LETTER_SHARE, (f"{label}: {keys.count(top)} of {len(keys)} mc answers are {top} "
         f"({share:.0%}, limit {MAX_LETTER_SHARE:.0%}). Shuffle the options (seeded) in the spec and remap saved attempts.")
