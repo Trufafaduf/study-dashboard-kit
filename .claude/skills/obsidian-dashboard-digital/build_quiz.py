@@ -33,6 +33,20 @@ def check_keys(item_id, qs, where):
         ok = q["answer"] in ("True", "False") if q["type"] == "tf" else q["answer"] in "ABCD"[:len(q.get("options") or [])]
         assert ok, f"{item_id} {where} Q{k}: answer {q['answer']!r} is not a valid {q['type']} key"
 
+MAX_LETTER_SHARE = 0.4   # no answer letter may key more than this share of a set's mc questions
+MIN_MC_FOR_BALANCE = 20  # below this many mc questions, chance alone can skew the letters
+
+def check_balance(label, qs):
+    """Writers tend to put the right option second, and then guessing "B" scores well. Spread the
+    keys by shuffling each question's options with a seed (e.g. its stem) in the spec generator,
+    so rebuilds keep the same letters, and remap any saved attempts' choices once."""
+    keys = [q["answer"] for q in qs if q["type"] == "mc"]
+    if len(keys) < MIN_MC_FOR_BALANCE: return
+    top = max("ABCD", key=keys.count)
+    share = keys.count(top) / len(keys)
+    assert share <= MAX_LETTER_SHARE, (f"{label}: {keys.count(top)} of {len(keys)} mc answers are {top} "
+        f"({share:.0%}, limit {MAX_LETTER_SHARE:.0%}). Shuffle the options (seeded) in the spec and remap saved attempts.")
+
 def main(spec_path):
     S = json.loads(rd(spec_path)); C = S["course"]; W, _ = wiki_dir(C, spec_path)
     items = []
@@ -43,6 +57,8 @@ def main(spec_path):
         items.append(dict(id=i["id"], title=i["title"], col=i["col"], lec=i["lec"], mins=i["mins"], due=i["due"],
                           logic=i["logic"], needs=i.get("needs", []), questions=i["questions"], post_banks=post_banks(i),
                           page=page_text(os.path.join(W, i["id"] + ".md"))))
+    check_balance("pre-test", [q for i in S["items"] for q in i["questions"]])
+    check_balance("post-test sets", [q for i in S["items"] for b in post_banks(i) for q in b["questions"]])
     data = dict(course=dict(prefix=C["prefix"], title=C["title"], eyebrow=C["quiz"]["eyebrow"], heading=C["quiz"]["heading"],
                             subject=C["quiz"]["subject"], exam=C["exam"], cols=C["cols"], notes=bool(C.get("notes")), mock=C.get("mock"),
                             **{"pass": C.get("pass", 0.8), "solid": C.get("solid", 0.9)}), items=items)
