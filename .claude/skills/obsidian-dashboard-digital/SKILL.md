@@ -152,7 +152,8 @@ and never change an item's mastery. Schedule them late, after first passes.
    questions mapped to the item. The quiz offers it as "Post-test: <label>"
    (saved with `setKey: "post-bank"`, a different set from the pre-test for the
    mastery rule), and the build writes `P-posttest-bank` with answers folded.
-   Take the questions and reasons from the source's own key, never from memory.
+   Take the questions and reasons from the source's own key, never from memory,
+   and keep the source's wording verbatim, options included; never trim or reword.
    For more than one fixed set, add `post_banks` (a list in the same shape).
    Each set gets its own `setKey` (`post-bank`, `post-bank-2`, …) and counts as
    a separate set for the mastery rule.
@@ -242,6 +243,10 @@ and never change an item's mastery. Schedule them late, after first passes.
   post-test generation one call per click. Never loop.
 - The `attempts` store caps at 5,000 documents per artifact; one per attempt is
   fine for a term.
+- `mcq_only: true` drops the reasoning and notes boxes and scores answers only (attempts save
+  as `schema: 3`, with no `reasonScores`). `mock.missed`
+  ([{label, items}]) splits the missed-questions retest. `mock.papers` adds untimed coverage tests built from
+  post-test sets; change `mock_version` when their questions change.
 - Answers and reasons are in the page source. That's acceptable for a
   single-user study tool; don't share the artifact with classmates before an
   exam if that matters.

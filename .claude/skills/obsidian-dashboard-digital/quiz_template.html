@@ -197,7 +197,10 @@ let view = null;   // {item, setKey, kind, questions, phase: "answer"|"grading"|
 /* Notes (spec "notes": true): the user's own explanation of each item, written before the
    pre-test and saved to the "notes" collection, one document per item. Claude only critiques
    it (errors, gaps as questions, headings to reread); it never writes the explanation. */
-const NOTES = !!DATA.course.notes;
+/* Answers only (spec "mcq_only": true): no reasoning boxes, no notes box, and the page marks each
+   letter itself, at once. A missed question still shows the one-line reason for the right answer. */
+const MCQ = !!DATA.course.mcq_only;
+const NOTES = !!DATA.course.notes && !MCQ;
 let notes = {};                       // item id -> saved doc {item, text, ts, critique, synced}
 const noteDrafts = {};                // item id -> unsaved text, so a re-render never loses typing
 let noteTimer = null;
@@ -241,6 +244,11 @@ document.getElementById("eyebrow").textContent = DATA.course.eyebrow;
 document.getElementById("h1").textContent = DATA.course.heading;
 document.getElementById("passpct").textContent = pct(PASS); document.getElementById("solidpct").textContent = pct(SOLID);
 document.getElementById("where").textContent = DATA.course.exam.label;
+if (MCQ) {
+  document.querySelector(".sub").textContent = "Pick an answer for each question and submit. You see your score right away, with the right answer explained for anything you miss.";
+  document.querySelector(".how summary").textContent = "How scoring works";
+  document.querySelector(".how p").innerHTML = `Each answer is right or wrong, and a blank counts as wrong. An attempt passes when at least <b>${pct(PASS)}</b> of answers are right.`;
+}
 function tick(){
   const ms = new Date(DATA.course.exam.when) - new Date(), el = document.getElementById("countdown");
   if (ms <= 0) { el.textContent = "Exam day"; return; }
@@ -273,20 +281,58 @@ const MOCKS = (() => {
   if (!MOCK) return [];
   const r = rng([...DATA.course.prefix].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261));
   const fill = MOCK.fill || 0;   // top up items with few keyed questions from their own pre-test
-  const pools = N.map(i => { let p = shuffle((BY[i.id].post_banks || []).flatMap(b => b.questions.filter(q => !q.model).map(q => ({ ...q, item: i.id }))), r);
+  /* mock.match keeps only the sets whose label matches (their verbatim questions count even without a course key); mock.exclude_ref drops refs. */
+  const mre = MOCK.match ? new RegExp(MOCK.match) : null, xre = MOCK.exclude_ref ? new RegExp(MOCK.exclude_ref) : null;
+  const pools = N.map(i => { let p = shuffle((BY[i.id].post_banks || []).filter(b => !mre || mre.test(b.label)).flatMap(b => b.questions.filter(q => (mre ? !q.model || q.verbatim : !q.model) && !(xre && xre.test(q.ref || ""))).map(q => ({ ...q, item: i.id }))), r);
     if (p.length < fill) p = p.concat(shuffle(i.questions.map(q => ({ ...q, item: i.id, pre: true })), r).slice(0, fill - p.length));
     return p; }).filter(p => p.length);
   const order = [];
   for (let round = 0; pools.some(p => p.length); round++) shuffle(pools.filter(p => p.length), r).forEach(p => order.push(p.shift()));
   const out = [];
-  for (let k = 0; k + MOCK.count <= order.length && out.length < (MOCK.max || 3); k += MOCK.count) out.push(shuffle(order.slice(k, k + MOCK.count), r));
-  return out;
+  for (let k = 0; k + MOCK.count <= order.length && out.length < (MOCK.max ?? 3); k += MOCK.count)
+    out.push({ label: "Mock exam " + (out.length + 1), section: "Mock exams", minutes: MOCK.minutes, version: MOCK.version, questions: shuffle(order.slice(k, k + MOCK.count), r) });
+  /* Coverage tests (spec mock.papers: {label, section, items, match, pre, part, of}): every question
+     in the named items' sets whose label matches, mixed, split into parts, with no time limit. */
+  const byStem = {};
+  N.forEach(i => [i.questions, ...(i.post_banks || []).map(b => b.questions)].flat().forEach(q => { byStem[q.stem] ??= { ...q, item: i.id }; }));
+  const papers = (MOCK.papers || []).map(p => {
+    /* A paper may list its questions by stem (p.qs), built in the spec; p.minutes makes it timed. */
+    if (p.qs) return { label: p.label, section: p.section, version: p.version, minutes: p.minutes, questions: p.qs.map(s => byStem[s]).filter(Boolean) };
+    const re = new RegExp(p.match), pr = rng([...(p.items.join() + p.match)].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261));
+    const all = shuffle(p.items.flatMap(id => (BY[id].post_banks || []).filter(b => re.test(b.label)).flatMap(b => b.questions.map(q => ({ ...q, item: id })))
+      .concat((p.pre || []).includes(id) ? BY[id].questions.map(q => ({ ...q, item: id })) : [])), pr);
+    return { label: p.label, section: p.section, version: p.version, questions: all.filter((_, k) => k % (p.of || 1) === (p.part || 1) - 1) };
+  });
+  return papers.concat(out);
 })();
+/* Missed questions: each question's latest answer, across topics, tests and mocks, when it was wrong. */
+const ALLQ = {};
+N.forEach(i => [i.questions, ...(i.post_banks || []).map(b => b.questions)].flat().forEach(q => { ALLQ[q.stem] ??= { ...q, item: i.id }; }));
+/* Split by the spec's mock.missed ([{label, items}]), so a retest can match what was just studied. */
+const MISSED = (MOCK && MOCK.missed) || [{ label: "Missed questions", items: N.map(i => i.id) }];
+const isMissed = k => String(k).startsWith("missed-");
+function missedQs(scope){
+  const last = {};
+  const see = (stem, ts, ok) => { if (ALLQ[stem] && !(last[stem] && last[stem].ts > ts)) last[stem] = { ts, ok }; };
+  attempts.forEach(a => { const pb = a.kind === "posttest" && ((BY[a.item] || {}).post_banks || []).find(b => b.key === a.setKey);
+    const qs = Array.isArray(a.questions) && a.questions.length ? a.questions : pb ? pb.questions : a.kind === "pretest" && BY[a.item] ? BY[a.item].questions : [];
+    qs.forEach((q, k) => a.marks && a.marks[k] && see(q.stem, a.ts, a.marks[k] === "Y")); });
+  mocks.forEach(m => (m.stems || []).forEach((s, k) => see(s, m.ts, m.marks[k] === "Y")));
+  return Object.keys(last).filter(s => !last[s].ok && scope.items.includes(ALLQ[s].item)).sort((a, b) => last[a].ts - last[b].ts).map(s => ALLQ[s]);
+}
+const paper = k => isMissed(k) ? { label: "Missed: " + MISSED[+k.slice(7)].label } : MOCKS[k - 1];
 let mocks = [];   // saved mock results
 const group = id => (String(BY[id].lec || "").match(/MT\d|L\d+/) || ["Other"])[0];
-function mockBest(k){ const xs = mocks.filter(m => m.mock === k); return xs.length ? Math.max(...xs.map(m => m.correct)) + "/" + MOCK.count : ""; }
+function mockBest(k){ const xs = mocks.filter(m => m.mock === k && (!m.label || m.label === MOCKS[k - 1].label)); return xs.length ? Math.max(...xs.map(m => m.correct)) + "/" + xs[0].total : ""; }
 function openMock(k){
-  view = { mock: k, questions: MOCKS[k - 1], phase: "answer", kind: "mock", setKey: "mock-" + k, item: "__mock" };
+  let missed = null;
+  if (isMissed(k)) {   // oldest misses first, so a second round reaches the rest; a reload keeps the same set
+    const kept = (store.get("set:" + k, null) || []).map(s => ALLQ[s]).filter(Boolean);
+    missed = kept.length ? kept : shuffle(missedQs(MISSED[+k.slice(7)]).slice(0, 50), Math.random);
+    store.set("set:" + k, missed.map(q => q.stem));
+  }
+  if (missed && !missed.length) return;
+  view = { mock: k, questions: missed || MOCKS[k - 1].questions, phase: "answer", kind: "mock", setKey: missed ? k : "mock-" + (MOCKS[k - 1].version || DATA.course.mock_version) + "-" + k, item: "__mock" };
   if (!store.get("mockstart:" + k, null)) store.set("mockstart:" + k, Date.now());
   view.started = store.get("mockstart:" + k, Date.now());
   renderList(); renderDetail();
@@ -303,12 +349,13 @@ function renderMock(){
     const why = res && chosen !== q.answer ? `<div class="verdict"><div class="ref"><b>${esc(q.answer)}</b>: ${esc(q.why)} · reread ${esc(BY[q.item].title)}</div></div>` : "";
     return `<div class="q"><span class="n">Question ${k + 1}</span><p class="stem" id="stem${k}">${esc(q.stem)}</p><div class="opts" role="radiogroup" aria-labelledby="stem${k}">${o}</div>${why}</div>`;
   }).join("");
+  const minutes = paper(v.mock).minutes || 0;
   const groups = res ? Object.entries(res.byGroup).map(([g, x]) => `<span>${esc(g)} ${x[0]}/${x[1]}</span>`).join("") : "";
-  el.innerHTML = `<div class="dhead"><div><div class="eyebrow">Mock exam · ${v.questions.length} questions · ${MOCK.minutes} minutes · course-keyed questions, mixed</div><h2 style="margin-top:6px">Mock exam ${v.mock}</h2></div>
+  el.innerHTML = `<div class="dhead"><div><div class="eyebrow">${minutes ? `Mock exam · ${v.questions.length} questions · ${minutes} minutes` : `Test · ${v.questions.length} questions · no time limit`}</div><h2 style="margin-top:6px">${esc(paper(v.mock).label)}</h2></div>
       <span class="pill" id="mockclock" role="timer"></span></div>
-    <p class="note">Exam conditions: no notes, no pages, one sitting. Answers only. Questions come from the course's keyed practice sets; items with few keyed questions are topped up from their own pre-test. This doesn't change any item's status.</p>
-    ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">${res.correct}/${res.total} · ${pct(res.correct / res.total)}</div><div class="meta">${groups}<span>${res.minutes} minutes used</span></div><p class="note">${res.saved ? "Saved." : db ? "Not saved." : "Not saved in this view."} Each wrong answer shows the reason and the item to reread.</p></div>` : ""}
-    <div class="qs">${qs}</div><div class="actions" id="actions">${res ? `<button class="btn" id="retake">Start mock ${v.mock} again</button>` : `<button class="btn primary" id="msubmit">Submit the paper</button><span class="note" id="mnote"></span>`}</div>`;
+    <p class="note">${minutes ? "Exam conditions: no notes, no pages, one sitting. " + (MOCK.note || "Questions come from the course's keyed practice sets; items with few keyed questions are topped up from their own pre-test.") : isMissed(v.mock) ? "Every question whose latest answer was wrong, up to 50 at a time. Get one right and it leaves this list." : "Leave blank what you don't know. Anything you miss goes to Missed questions."} This doesn't change any topic's status.</p>
+    ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">${res.correct}/${res.total} · ${pct(res.correct / res.total)}</div><div class="meta">${groups}<span>${res.minutes} minutes used</span></div>${res.topics.length ? `<p class="note"><b>Review first:</b> ${res.topics.map(t => `${esc(BY[t[0]].title)} (${t[1]} missed of ${t[2]})`).join(", ")}</p>` : ""}<p class="note">${res.saved ? "Saved." : db ? "Not saved." : "Not saved in this view."} Each wrong answer shows the reason and the item to reread.</p></div>` : ""}
+    <div class="qs">${qs}</div><div class="actions" id="actions">${res ? `<button class="btn" id="retake">${isMissed(v.mock) ? "Retest what I still miss" : "Take this test again"}</button>` : `<button class="btn primary" id="msubmit">Submit the paper</button><span class="note" id="mnote"></span>`}</div>`;
   if (!res) {
     el.querySelectorAll("input[type=radio]").forEach(r => r.addEventListener("change", () => { const dd = getDraft(); dd.c[r.name.slice(1)] = r.value; saveDraft(dd); }));
     el.querySelector("#msubmit").addEventListener("click", () => submitMock(v));
@@ -317,7 +364,8 @@ function renderMock(){
   const clock = () => {
     const c = document.getElementById("mockclock"); if (!c || view !== v) { clearInterval(mockTimer); return; }
     if (res) { c.textContent = "Finished"; return; }
-    const left = v.started + MOCK.minutes * 6e4 - Date.now();
+    if (!minutes) { clearInterval(mockTimer); c.textContent = v.questions.length + " questions"; return; }
+    const left = v.started + minutes * 6e4 - Date.now();
     if (left <= 0) { clearInterval(mockTimer); c.textContent = "Time's up"; submitMock(v); return; }
     c.textContent = Math.floor(left / 6e4) + ":" + String(Math.floor(left % 6e4 / 1e3)).padStart(2, "0") + " left";
   };
@@ -331,23 +379,27 @@ async function submitMock(v){
   const byGroup = {};
   v.questions.forEach((q, k) => { const g = group(q.item); byGroup[g] ??= [0, 0]; byGroup[g][1]++; if (right[k]) byGroup[g][0]++; });
   const now = new Date(), date = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
-  const rec = { mock: v.mock, date, ts: now.getTime(), correct: right.filter(Boolean).length, total: v.questions.length,
+  const tally = {};
+  v.questions.forEach((q, k) => { const t = tally[q.item] ??= [q.item, 0, 0]; t[2]++; if (!right[k]) t[1]++; });
+  const topics = Object.values(tally).filter(t => t[1]).sort((x, y) => y[1] - x[1] || y[1] / y[2] - x[1] / x[2]);
+  const rec = { mock: v.mock, label: paper(v.mock).label, stems: v.questions.map(q => q.stem), marks: right.map(x => x ? "Y" : "N").join(""), date, ts: now.getTime(), correct: right.filter(Boolean).length, total: v.questions.length,
     minutes: Math.round((now.getTime() - v.started) / 6e4), byGroup, answers, missed: [...new Set(v.questions.filter((q, k) => !right[k]).map(q => q.item))], synced: false };
-  v.phase = "result"; v.result = { ...rec, saved: false };
+  v.phase = "result"; v.result = { ...rec, topics, saved: false };
+  if (!db) mocks.push(rec);
   if (db) { try { await db.collection("mocks").doc("mock" + v.mock + "--" + rec.ts).set(rec); v.result.saved = true; } catch (e) {} }
-  store.del("mockstart:" + v.mock); clearDraft(v);
+  store.del("mockstart:" + v.mock); if (isMissed(v.mock)) store.del("set:" + v.mock); clearDraft(v);
   if (view === v) renderDetail();
   renderList();
 }
 function renderList(){
   const el = document.getElementById("list");
-  el.innerHTML = (MOCKS.length ? `<h4>Mock exams</h4>` + MOCKS.map((_, k) => `<button class="item" data-mock="${k + 1}" ${view && view.mock === k + 1 ? 'aria-current="true"' : ""}><span class="nm">Mock exam ${k + 1}<span class="sr">, ${MOCK.count} questions, ${MOCK.minutes} minutes</span></span><span class="sc">${mockBest(k + 1)}</span></button>`).join("") : "") + DATA.course.cols.map((t, ci) => `<h4>${esc(t)}</h4>` + N.filter(i => i.col === ci).map(i => {
+  el.innerHTML = (MOCKS.length ? `<h4>Retest</h4>` + MISSED.map((m, k) => { const n = missedQs(m).length; return `<button class="item" data-mock="missed-${k}" ${n ? "" : "disabled"} ${view && view.mock === "missed-" + k ? 'aria-current="true"' : ""}><span class="nm">Missed: ${esc(m.label)}</span><span class="sc">${n}</span></button>`; }).join("") + MOCKS.map((p, k) => `${k && MOCKS[k - 1].section === p.section ? "" : `<h4>${esc(p.section)}</h4>`}<button class="item" data-mock="${k + 1}" ${view && view.mock === k + 1 ? 'aria-current="true"' : ""}><span class="nm">${esc(p.label)}</span><span class="sc">${mockBest(k + 1) || p.questions.length + " q"}</span></button>`).join("") : "") + DATA.course.cols.map((t, ci) => `<h4>${esc(t)}</h4>` + N.filter(i => i.col === ci).map(i => {
     const s = statusOf(i.id);
     const nv = NOTES && notes[i.id] ? (notes[i.id].critique ? notes[i.id].critique.verdict : "written") : "";
     return `<button class="item s-${s}" data-id="${i.id}" ${i.id === current ? 'aria-current="true"' : ""}>${meter(s)}<span class="nm">${esc(i.title)}<span class="sr">, ${s}${nv ? ", notes " + esc(nv) : ""}</span></span>${NOTES ? `<span class="nd v-${esc(String(nv).replace(" ", "-"))}" aria-hidden="true" title="${nv ? "Notes: " + esc(nv) : "No notes yet"}"></span>` : ""}<span class="sc">${lastScore(i.id)}</span></button>`;
   }).join("")).join("");
   el.querySelectorAll(".item[data-id]").forEach(b => b.addEventListener("click", () => openItem(b.dataset.id)));
-  el.querySelectorAll(".item[data-mock]").forEach(b => b.addEventListener("click", () => openMock(+b.dataset.mock)));
+  el.querySelectorAll(".item[data-mock]").forEach(b => b.addEventListener("click", () => openMock(isMissed(b.dataset.mock) ? b.dataset.mock : +b.dataset.mock)));
 }
 // Fixed post-test sets ("post_bank"/"post_banks" in the spec), each with its own setKey.
 const banks = id => (BY[id] && BY[id].post_banks) || [];
@@ -413,29 +465,31 @@ function renderDetail(){
     }).join("");
     const reason = res ? res.answers[k].reasoning : (draft.r[k] ?? "");
     let verdict = "";
-    if (res) {
+    if (res && MCQ) {
+      if (!res.answers[k].letterOk) verdict = `<div class="verdict"><div class="ref"><b>${esc(q.answer)}</b>: ${esc(q.why)}</div></div>`;
+    } else if (res) {
       const a = res.answers[k];
       verdict = `<div class="verdict"><div class="chips"><span class="${a.letterOk ? "ok" : "no"}">Answer ${a.letterOk ? "right" : "wrong"}</span>${typeof a.reasonScore === "number" ? `<span class="${a.reasonScore >= REASON_PASS ? "ok" : "no"}">Reasoning ${a.reasonScore}/5 · ${esc((RUBRIC.find(r => r[0] === a.reasonScore) || [0, ""])[1])}</span>` : ""}</div>
         ${a.feedback ? `<div>${esc(a.feedback)}</div>` : ""}<div class="ref"><b>${esc(q.answer)}</b>: ${esc(q.why)}</div></div>`;
     }
     return `<div class="q"><span class="n">${q.type === "tf" ? "True or false" : "Question"} ${k + 1}</span><p class="stem" id="stem${k}">${esc(q.stem)}</p>
       <div class="opts" role="radiogroup" aria-labelledby="stem${k}">${optHtml}</div>
-      <label class="rl" for="r${k}">Your reasoning</label>
-      <textarea id="r${k}" data-k="${k}" ${view.phase !== "answer" ? "readonly" : ""} placeholder="Why is that the answer? One or two sentences.">${esc(reason)}</textarea>${verdict}</div>`;
+      ${MCQ ? "" : `<label class="rl" for="r${k}">Your reasoning</label>
+      <textarea id="r${k}" data-k="${k}" ${view.phase !== "answer" ? "readonly" : ""} placeholder="Why is that the answer? One or two sentences.">${esc(reason)}</textarea>`}${verdict}</div>`;
   }).join("");
   const hist = itemAttempts(i.id).slice().reverse();
   el.innerHTML = `
     <div class="dhead"><div><div class="eyebrow">${esc(i.lec)} · ${view.kind === "pretest" ? "pre-test" : vb ? "post-test · " + esc(vb.label) : "post-test, new questions"}${view.review ? " · your attempt of " + esc(view.result.date) : ""}</div><h2 style="margin-top:6px">${esc(i.title)}</h2></div>
       <span class="pill s-${s}">${meter(s)}${s[0].toUpperCase() + s.slice(1)}</span></div>
     <div class="meta"><span>${view.questions.length} questions</span><span>About ${i.mins} minutes</span><span>Pre-test by ${fmt(i.due)}</span>${view.kind === "pretest" ? "" : vb ? (vb.source ? `<span>${esc(vb.source)}</span>` : "") : "<span>Written by Claude from your wiki page</span>"}</div>
-    ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">Answers ${res.mcqCorrect}/${res.total} · Reasoning ${res.reasonPassed}/${res.total} at 3+</div>
+    ${res ? `<div class="sec"><span class="eyebrow">Result</span><div class="score">${MCQ ? `${res.mcqCorrect}/${res.total} · ${pct(res.mcqCorrect / res.total)}</div>` : `Answers ${res.mcqCorrect}/${res.total} · Reasoning ${res.reasonPassed}/${res.total} at 3+</div>`}
       ${view.review && view.review.note ? `<p class="note" style="margin:6px 0 0">${esc(view.review.note)}</p>` : ""}
-      <p class="note" style="margin:6px 0 0">${typeof res.reasonAvg === "number" ? "Average reasoning " + res.reasonAvg.toFixed(1) + "/5. " : ""}${res.score >= PASS && !shortReasons(res) ? "Pass on both parts." : isSolid(res) ? "Solid: " + pct(res.mcqCorrect / res.total) + " of answers right, so this counts as a pass." + (shortReasons(res) ? " Reasoning to shore up: " + shortReasons(res) + ". Reread those reference reasons below." : "") : res.score >= PASS ? "Pass on both parts. Reasoning to shore up: " + shortReasons(res) + "." : "Not a pass yet: " + [res.mcqCorrect / res.total < PASS ? "answers under " + pct(PASS) : "", res.reasonPassed / res.total < PASS ? "under " + pct(PASS) + " of reasons at 3+" : ""].filter(Boolean).join(" and ") + ". Reread the reference reasons below, then try new questions."} ${res.gradedBy === "self" ? "Reasons were self-checked." : ""} ${res.saved ? "Saved." : db ? "Not saved: " + esc(res.saveError || "") : "Not saved in this view."}</p></div>
+      <p class="note" style="margin:6px 0 0">${MCQ ? (passed(res) ? "Pass." : "Not a pass yet: you need " + pct(PASS) + ". Read the explanations below, then try another set.") : `${typeof res.reasonAvg === "number" ? "Average reasoning " + res.reasonAvg.toFixed(1) + "/5. " : ""}${res.score >= PASS && !shortReasons(res) ? "Pass on both parts." : isSolid(res) ? "Solid: " + pct(res.mcqCorrect / res.total) + " of answers right, so this counts as a pass." + (shortReasons(res) ? " Reasoning to shore up: " + shortReasons(res) + ". Reread those reference reasons below." : "") : res.score >= PASS ? "Pass on both parts. Reasoning to shore up: " + shortReasons(res) + "." : "Not a pass yet: " + [res.mcqCorrect / res.total < PASS ? "answers under " + pct(PASS) : "", res.reasonPassed / res.total < PASS ? "under " + pct(PASS) + " of reasons at 3+" : ""].filter(Boolean).join(" and ") + ". Reread the reference reasons below, then try new questions."} ${res.gradedBy === "self" ? "Reasons were self-checked." : ""}`} ${res.saved ? "Saved." : db ? "Not saved: " + esc(res.saveError || "") : "Not saved in this view."}</p></div>
       <div class="logic"><span class="eyebrow" style="display:block;margin-bottom:6px">The logic in one line</span>${esc(i.logic)}</div>` : ""}
     ${NOTES && view.kind === "pretest" && !res ? notesHtml(i) : ""}
     <div class="qs">${qs}</div>
     <div class="actions" id="actions"></div>
-    <div class="sec"><span class="eyebrow">Your attempts</span>${hist.length ? `<p class="note" style="margin:6px 0 0">Click an attempt to see its grading: your answers, the reasoning scores and Claude's feedback.</p><div class="tblwrap"><table><thead><tr><th>Date</th><th>Set</th><th>Answers</th><th>Reasoning 1–5</th><th>Score</th><th>In wiki</th></tr></thead><tbody>${hist.map(a => `<tr class="atrow" data-ts="${a.ts}" ${view.review && view.result.ts === a.ts ? 'aria-current="true"' : ""}><td class="mono"><button class="linkbtn" data-ts="${a.ts}" aria-label="Review the attempt of ${esc(a.date)}, ${esc(setName(a))}">${esc(a.date)}</button></td><td>${esc(setName(a))}</td><td class="marks">${[...a.marks].map(c => c === "Y" ? '<span class="y">Y</span>' : '<span class="x">N</span>').join("")}</td><td class="marks">${Array.isArray(a.reasonScores) ? a.reasonScores.map(x => `<span class="${x >= REASON_PASS ? "y" : "x"}">${x}</span>`).join("") : "–"}</td><td class="mono">${pct(a.score)}${isSolid(a) && a.score < PASS ? " · solid" : ""}</td><td>${a.synced ? "yes" : "not yet"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note">No attempts yet.</p>`}</div>`;
+    <div class="sec"><span class="eyebrow">Your attempts</span>${hist.length ? `<p class="note" style="margin:6px 0 0">${MCQ ? "Click an attempt to see your answers." : "Click an attempt to see its grading: your answers, the reasoning scores and Claude's feedback."}</p><div class="tblwrap"><table><thead><tr><th>Date</th><th>Set</th><th>Answers</th>${MCQ ? "" : "<th>Reasoning 1–5</th>"}<th>Score</th><th>In wiki</th></tr></thead><tbody>${hist.map(a => `<tr class="atrow" data-ts="${a.ts}" ${view.review && view.result.ts === a.ts ? 'aria-current="true"' : ""}><td class="mono"><button class="linkbtn" data-ts="${a.ts}" aria-label="Review the attempt of ${esc(a.date)}, ${esc(setName(a))}">${esc(a.date)}</button></td><td>${esc(setName(a))}</td><td class="marks">${[...a.marks].map(c => c === "Y" ? '<span class="y">Y</span>' : '<span class="x">N</span>').join("")}</td>${MCQ ? "" : `<td class="marks">${Array.isArray(a.reasonScores) ? a.reasonScores.map(x => `<span class="${x >= REASON_PASS ? "y" : "x"}">${x}</span>`).join("") : "–"}</td>`}<td class="mono">${pct(a.score)}${isSolid(a) && a.score < PASS ? " · solid" : ""}</td><td>${a.synced ? "yes" : "not yet"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="note">No attempts yet.</p>`}</div>`;
   if (!res && view.phase === "answer") {
     el.querySelectorAll("input[type=radio]").forEach(r => r.addEventListener("change", () => { const d = getDraft(); d.c[r.name.slice(1)] = r.value; saveDraft(d); updateSubmit(); }));
     el.querySelectorAll("textarea[data-k]").forEach(t => t.addEventListener("input", () => { const d = getDraft(); d.r[t.dataset.k] = t.value; saveDraft(d); updateSubmit(); }));
@@ -523,7 +577,7 @@ function renderActions(){
   const a = document.getElementById("actions");
   if (view.phase === "answer") {
     const offer = view.setKey === "bank" && itemAttempts(view.item).length ? banks(view.item) : [];
-    a.innerHTML = `<button class="btn primary" id="submit">Submit for grading</button>${offer.map(b => `<button class="btn" data-bank="${esc(b.key)}">Post-test: ${esc(b.label)}</button>`).join("")}<span class="note" id="submitnote"></span>`;
+    a.innerHTML = `<button class="btn primary" id="submit">${MCQ ? "Submit" : "Submit for grading"}</button>${offer.map(b => `<button class="btn" data-bank="${esc(b.key)}">Post-test: ${esc(b.label)}</button>`).join("")}<span class="note" id="submitnote"></span>`;
     a.querySelector("#submit").addEventListener("click", submit);
     a.querySelectorAll("[data-bank]").forEach(b => b.addEventListener("click", () => openItem(view.item, b.dataset.bank)));
     updateSubmit();
@@ -542,7 +596,7 @@ function renderActions(){
 function updateSubmit(){
   const b = document.getElementById("submit"); if (!b) return;
   const n = view.questions.length, a = answered();
-  document.getElementById("submitnote").textContent = a === n ? "" : `${a} of ${n} answered. Submit whenever you like: a blank answer or reason just counts as wrong, so skip rather than guess.`;
+  document.getElementById("submitnote").textContent = a === n ? "" : `${a} of ${n} answered. Submit whenever you like: ${MCQ ? "a blank counts as wrong." : "a blank answer or reason just counts as wrong, so skip rather than guess."}`;
 }
 
 /* ---------- grading ---------- */
@@ -550,6 +604,8 @@ function updateSubmit(){
 // point works on the view captured at submit (v), never the global one.
 async function submit(){
   const v = view, d = getDraft();
+  if (v.phase !== "answer") return;
+  if (MCQ) { v.phase = "grading"; return finish(v, v.questions.map((q, k) => ({ choice: d.c[k] || null, letterOk: d.c[k] === q.answer })), "key"); }
   const answers = v.questions.map((q, k) => ({ choice: d.c[k] || null, reasoning: (d.r[k] || "").trim(), letterOk: d.c[k] === q.answer }));
   // A blank reason scores 1 without asking Claude; only written reasons are sent.
   const blank = a => !a.reasoning;
@@ -613,15 +669,19 @@ async function finish(v, answers, gradedBy){
   const total = answers.length;
   const marks = answers.map(a => a.letterOk ? "Y" : "N").join("");              // part 1: pure answer marks
   const mcqCorrect = [...marks].filter(c => c === "Y").length;
+  if (MCQ) return saveAttempt(v, { marks, correct: mcqCorrect, total, mcqCorrect, schema: 3, score: mcqCorrect / total, gradedBy, answers,
+    solid: mcqCorrect / total >= SOLID, passed: mcqCorrect / total >= PASS });
   const reasonScores = answers.map(a => a.reasonScore);                          // part 2: reasoning, 1-5
   const reasonPassed = reasonScores.filter(x => x >= REASON_PASS).length;
   const reasonAvg = reasonScores.reduce((x, y) => x + y, 0) / total;
   const correct = answers.filter(a => a.letterOk && a.reasonScore >= REASON_PASS).length;
+  return saveAttempt(v, { marks, correct, total, mcqCorrect, reasonScores, reasonPassed, reasonAvg, schema: 2,
+    score: Math.min(mcqCorrect, reasonPassed) / total, gradedBy, answers,
+    solid: mcqCorrect / total >= SOLID, passed: Math.min(mcqCorrect, reasonPassed) / total >= PASS || mcqCorrect / total >= SOLID });
+}
+async function saveAttempt(v, graded){
   const now = new Date(), date = now.getFullYear() + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
-  const rec = { item: v.item, kind: v.kind, setKey: v.setKey, date, ts: now.getTime(), marks, correct, total,
-    mcqCorrect, reasonScores, reasonPassed, reasonAvg, schema: 2,
-    score: Math.min(mcqCorrect, reasonPassed) / total, gradedBy, synced: false, answers,
-    solid: mcqCorrect / total >= SOLID, passed: Math.min(mcqCorrect, reasonPassed) / total >= PASS || mcqCorrect / total >= SOLID,
+  const rec = { item: v.item, kind: v.kind, setKey: v.setKey, date, ts: now.getTime(), ...graded, synced: false,
     ...(v.kind === "posttest" ? { questions: v.questions } : {}) };
   const result = { ...rec, saved: false };
   if (db) {

@@ -60,7 +60,7 @@ def main(spec_path):
     check_balance("pre-test", [q for i in S["items"] for q in i["questions"]])
     check_balance("post-test sets", [q for i in S["items"] for b in post_banks(i) for q in b["questions"]])
     data = dict(course=dict(prefix=C["prefix"], title=C["title"], eyebrow=C["quiz"]["eyebrow"], heading=C["quiz"]["heading"],
-                            subject=C["quiz"]["subject"], exam=C["exam"], cols=C["cols"], notes=bool(C.get("notes")), mock=C.get("mock"),
+                            subject=C["quiz"]["subject"], exam=C["exam"], cols=C["cols"], notes=bool(C.get("notes")), mcq_only=bool(C.get("mcq_only")), mock=C.get("mock"), mock_version=C.get("mock_version", 1),
                             **{"pass": C.get("pass", 0.8), "solid": C.get("solid", 0.9)}), items=items)
     html = rd(os.path.join(HERE, "quiz_template.html"))
     html = html.replace("@@PAGE_TITLE@@", C["quiz"]["page_title"])
