@@ -22,7 +22,8 @@ def rd(p):
 def page_text(path):
     s = rd(path)
     s = re.sub(r"^---\n.*?\n---\n", "", s, count=1, flags=re.S)
-    s = s.split("\n## Related", 1)[0]
+    # Link lists, wherever they sit on the page; everything else is kept.
+    s = re.sub(r"^## (?:Related|Sources|Linked from)[ \t]*\n.*?(?=^## |\Z)", "", s, flags=re.S | re.M)
     s = re.sub(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]", lambda m: m.group(2) or m.group(1).replace("-", " "), s)
     return s.strip()[:PAGE_CHARS]
 
